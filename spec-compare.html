@@ -650,7 +650,9 @@ const state = { det: null, bench: null, cpu: '', ram: '', gpu: '', gpuAuto: '', 
 function load() {
   try {
     const s = JSON.parse(localStorage.getItem(STORE_KEY) || '{}');
-    Object.assign(state, { cpu: s.cpu || '', ram: s.ram || '', gpu: s.gpu || '', exact: s.exact || null, bench: s.bench || null });
+    // 측정 방식이 바뀐 옛 측정값은 버려요. 새 버전 이름으로 점수판에 올라가면 안 되거든요
+    const bench = s.bench && s.bench.v === BENCH_VERSION ? s.bench : null;
+    Object.assign(state, { cpu: s.cpu || '', ram: s.ram || '', gpu: s.gpu || '', exact: s.exact || null, bench });
   } catch (e) {}
 }
 function save() {
@@ -782,7 +784,14 @@ const whenVisible = () => document.hidden ? new Promise(r => {
   document.addEventListener('visibilitychange', on);
 }) : Promise.resolve();
 document.addEventListener('visibilitychange', () => { if (document.hidden && running) hiddenDuringRun = true; });
-async function runBench() {
+// 싱글코어 두 번이 이만큼 넘게 차이 나거나 멀티코어가 싱글코어보다 낮으면, 측정 중에
+// 다른 탭·프로그램이 CPU를 쓴 것으로 봐요(실제로 다른 측정과 겹쳐 점수가 절반으로 나온 적이 있어요)
+const UNSTABLE_SPREAD = 0.15;
+function isUnstable(s1, s2, multi) {
+  const best = Math.max(s1, s2);
+  return Math.abs(s1 - s2) / best > UNSTABLE_SPREAD || multi < best * 0.9;
+}
+async function runBench(retry = false) {
   if (running) return;
   running = true;
   $('rerun').disabled = true;
@@ -806,14 +815,23 @@ async function runBench() {
       running = false;
       st.textContent = '측정 중에 다른 탭이나 앱으로 가서 결과가 정확하지 않아요. 이 탭이 보이면 다시 재요.';
       setProgress(0);
-      return runBench();
+      return runBench(retry);
     }
-    state.bench = { single: Math.max(s1, s2), multi, threads, at: Date.now() };
+    const unstable = isUnstable(s1, s2, multi);
+    if (unstable && !retry) {
+      running = false;
+      st.textContent = '측정값이 흔들려서 한 번 더 재요.';
+      setProgress(0);
+      return runBench(true);
+    }
+    state.bench = { single: Math.max(s1, s2), multi, threads, at: Date.now(), v: BENCH_VERSION, ...(unstable ? { unstable: true } : {}) };
     window.__lastBench = state.bench;
     save();
     setProgress(100, 200);
-    st.className = 'status ok';
-    st.textContent = '측정이 끝났어요. 결과는 아래에 있어요.';
+    st.className = unstable ? 'status err' : 'status ok';
+    st.textContent = unstable
+      ? '다시 재도 측정값이 흔들렸어요. 다른 프로그램을 닫고 "다시 측정"을 눌러 주세요. 이 결과는 점수판에 올릴 수 없어요.'
+      : '측정이 끝났어요. 결과는 아래에 있어요.';
   } catch (e) {
     setProgress(0);
     st.className = 'status err';
@@ -1153,7 +1171,7 @@ function fillSelects() {
 $('cpu-pick').addEventListener('change', e => { state.cpu = e.target.value; save(); render(); });
 $('ram-pick').addEventListener('change', e => { state.ram = e.target.value; save(); render(); });
 $('gpu-pick').addEventListener('change', e => { state.gpu = e.target.value; save(); fillSelects(); render(); lbRender(); });
-$('rerun').addEventListener('click', runBench);
+$('rerun').addEventListener('click', () => runBench());
 
 // ---------- 정확한 사양 붙여넣기 ----------
 function parseSpec(text) {
@@ -1299,12 +1317,14 @@ function lbRender() {
     }).join('') : '';
   }
   const btn = $('lb-upload');
-  btn.disabled = lb.busy || running || !b.measured;
+  const unstable = !!(state.bench && state.bench.unstable);
+  btn.disabled = lb.busy || running || !b.measured || unstable;
   $('lb-gpu-note').hidden = !b.dgpuUnknown;
   const st = $('lb-status');
   if (!lb.busy && !st.dataset.sticky) {
     st.className = 'status';
     st.textContent = !b.measured ? '측정이 끝나면 점수를 올릴 수 있어요.'
+      : unstable ? '측정값이 흔들린 결과는 올릴 수 없어요. 다시 측정해 주세요.'
       : lbUploaded() ? '이 기기는 마지막으로 올린 점수만 순위에 쓰여요.' : '';
   }
 }
