@@ -791,12 +791,11 @@ const whenVisible = () => document.hidden ? new Promise(r => {
   document.addEventListener('visibilitychange', on);
 }) : Promise.resolve();
 document.addEventListener('visibilitychange', () => { if (document.hidden && running) hiddenDuringRun = true; });
-// 싱글코어 두 번이 이만큼 넘게 차이 나거나 멀티코어가 싱글코어보다 낮으면, 측정 중에
-// 다른 탭·프로그램이 CPU를 쓴 것으로 봐요(실제로 다른 측정과 겹쳐 점수가 절반으로 나온 적이 있어요)
-const UNSTABLE_SPREAD = 0.15;
-function isUnstable(s1, s2, multi) {
-  const best = Math.max(s1, s2);
-  return Math.abs(s1 - s2) / best > UNSTABLE_SPREAD || multi < best * 0.9;
+// 스레드가 둘 이상인데 멀티코어가 싱글코어보다 낮게 나오면, 측정 중에 다른 탭·프로그램이 CPU를
+// 쓴 것으로 봐요(실제로 다른 측정과 겹쳐 점수가 절반으로 나온 적이 있어요). 싱글코어 두 번의
+// 차이는 기준으로 쓰지 않아요: P/E 코어가 섞인 CPU는 어느 코어에 걸리느냐로 원래 30~40% 차이 나거든요
+function isUnstable(s1, s2, multi, threads) {
+  return threads >= 2 && multi < Math.max(s1, s2);
 }
 async function runBench(retry = false) {
   if (running) return;
@@ -824,7 +823,7 @@ async function runBench(retry = false) {
       setProgress(0);
       return runBench(retry);
     }
-    const unstable = isUnstable(s1, s2, multi);
+    const unstable = isUnstable(s1, s2, multi, threads);
     if (unstable && !retry) {
       running = false;
       st.textContent = '측정값이 흔들려서 한 번 더 재요.';
